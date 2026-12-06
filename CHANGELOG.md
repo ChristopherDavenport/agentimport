@@ -7,7 +7,8 @@ versions may break the API.
 
 ## Unreleased
 
-- Dependencies: openresponses v0.0.20 to v0.0.22.
+- Dependencies: openresponses v0.0.20 to v0.0.22, agentsession v0.0.42
+  to v0.0.43.
 
 ## v0.0.5 - 2026-11-26
 
