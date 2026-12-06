@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.6 - 2026-12-05
 
 - Dependencies: openresponses v0.0.20 to v0.0.22, agentsession v0.0.42
   to v0.0.43.
