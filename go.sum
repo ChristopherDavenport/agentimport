@@ -1,5 +1,5 @@
-github.com/ChristopherDavenport/agentsession v0.0.42 h1:cTGj0SGW5FI2FYouDFt7cV9k4MYd6c7R3zI/jmf7n8U=
-github.com/ChristopherDavenport/agentsession v0.0.42/go.mod h1:p1YUil1k6AlU0R5d8TogaYBuHQRNRSD5gN4ALAX2TWY=
+github.com/ChristopherDavenport/agentsession v0.0.43 h1:G37BoT0aCk3A2/EVt5/ZJCZX6l3VNXrkkcB0HffsS9I=
+github.com/ChristopherDavenport/agentsession v0.0.43/go.mod h1:IvbVkGQmNRCxV6g96Y7XsGn8s0KK5AT6ZBNAvrhNqYY=
 github.com/ChristopherDavenport/openresponses v0.0.22 h1:8yhD3cgAtl9qxqNlSubwabFJu5gXcG/5UWFBa8gk1KM=
 github.com/ChristopherDavenport/openresponses v0.0.22/go.mod h1:oZT6GCySXw3+vL5LzrJrRI5qagBumqvwDZdp6Kr++a8=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=

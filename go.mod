@@ -3,7 +3,7 @@ module github.com/ChristopherDavenport/agentimport
 go 1.26.0
 
 require (
-	github.com/ChristopherDavenport/agentsession v0.0.42
+	github.com/ChristopherDavenport/agentsession v0.0.43
 	github.com/ChristopherDavenport/openresponses v0.0.22
 	modernc.org/sqlite v1.62.0
 )
