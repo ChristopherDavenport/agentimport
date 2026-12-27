@@ -21,9 +21,14 @@ versions may break the API.
   is kept as `atif:from_link` (`atif/from-link`).
 
 - **ATIF: a compaction rebuilt from the exporter's entries no longer holds its
-  step's item**, a copy of its summary that also kept it from its id. The
-  request of its summary (format 0.28), where the path here does not rebuild
-  the request its hash is of, is `atif:request` (`atif/summary-request`).
+  step's item**, a copy of its summary that also kept it from its id.
+
+- **ATIF: an imported entry claims no request hash its path does not give.** A
+  response from before a fold, whose history the exporter's document does not
+  hold, kept its `request_hash`, which then failed `Session.Verify` with
+  nothing said. It is `atif:request_hash`, and the request a compaction records
+  of its summary (format 0.28) `atif:request`, each reported
+  (`atif/request-not-rebuilt`).
 
 ## v0.0.6 - 2026-12-05
 

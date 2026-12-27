@@ -475,7 +475,7 @@ func (c *docConv) appendNew(s *agentsession.Session, r *rebuilt, newID map[strin
 	}
 	e.Base().ID = ""
 	e.Base().Parent = parent
-	if err := c.summaryRequest(s, r, e, line["request"]); err != nil {
+	if err := c.unclaimHash(s, r.step+1, e); err != nil {
 		return "", err
 	}
 	id, err := s.Append(e)
@@ -485,29 +485,52 @@ func (c *docConv) appendNew(s *agentsession.Session, r *rebuilt, newID map[strin
 	return id, nil
 }
 
-// summaryRequest takes the request of its summary off a compaction that did
-// not rebuild to its id, where the path it is appended under no longer
-// rebuilds the request its hash is of, as one whose folded history the
-// document does not hold: a writer writes no such hash (RFC 0001, Request of
-// a summary, since 0.28). It is then atif:request, or left out under Slim.
-func (c *docConv) summaryRequest(s *agentsession.Session, r *rebuilt, e agentsession.Entry, raw json.RawMessage) error {
-	comp, ok := e.(*agentsession.CompactionEntry)
-	if !ok || comp.Request == nil || comp.Request.RequestHash == "" {
+// unclaimHash takes off e, about to be appended to s as a new entry, the
+// request hash its path does not give, a response's request_hash or a
+// compaction's request with its own: that of an entry from before a fold, whose
+// history the document does not hold, or after an edit. A writer writes no such
+// hash (RFC 0001, response; Request of a summary, since 0.28). It is then
+// atif:request_hash or atif:request, or left out under Slim.
+func (c *docConv) unclaimHash(s *agentsession.Session, step int, e agentsession.Entry) error {
+	var (
+		name  string
+		value any
+		given string
+		err   error
+	)
+	switch v := e.(type) {
+	case *agentsession.ResponseEntry:
+		if v.RequestHash == "" {
+			return nil
+		}
+		if given, err = s.RequestHashFor(v.Parent, v); err == nil && given == v.RequestHash {
+			return nil
+		}
+		name, value, v.RequestHash = "request_hash", v.RequestHash, ""
+	case *agentsession.CompactionEntry:
+		if v.Request == nil || v.Request.RequestHash == "" {
+			return nil
+		}
+		if given, err = s.SummaryHashFor(v.Parent, v); err == nil && given == v.Request.RequestHash {
+			return nil
+		}
+		name, value, v.Request = "request", v.Request, nil
+	default:
 		return nil
 	}
-	if hash, err := s.SummaryHashFor(comp.Parent, comp); err == nil && hash == comp.Request.RequestHash {
-		return nil
-	}
-	comp.Request = nil
 	if c.fam.opts.Slim {
-		c.addf(agentimport.Dropped, "atif/summary-request", r.step+1, "the request entry %s records of its summary, which the session's path does not rebuild, is left out", r.id)
+		c.addf(agentimport.Dropped, "atif/request-not-rebuilt", step, "the %s of the exported %s, a hash its path here does not give, is left out", name, e.EntryType())
 		return nil
 	}
-	c.addf(agentimport.Kept, "atif/summary-request", r.step+1, "the request entry %s records of its summary, which the session's path does not rebuild, is %s:request", r.id, Source)
-	if comp.Unknown == nil {
-		comp.Unknown = map[string]json.RawMessage{}
+	c.addf(agentimport.Kept, "atif/request-not-rebuilt", step, "the %s of the exported %s, a hash its path here does not give, is %s:%s", name, e.EntryType(), Source, name)
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
 	}
-	comp.Unknown[Source+":request"] = raw
+	if e.Base().Unknown == nil {
+		e.Base().Unknown = map[string]json.RawMessage{}
+	}
+	e.Base().Unknown[Source+":"+name] = raw
 	return nil
 }
 

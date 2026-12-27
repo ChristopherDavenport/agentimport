@@ -38,7 +38,8 @@ func withoutEntries(m map[string]any) {
 
 // calleesSession is a session of an agent in another system and a child the
 // host started, each of which says something in an event its from_link ties
-// to its link (RFC 0001, item, since 0.28), and the child.
+// to its link (RFC 0001, item, since 0.28), as does the output of a call that
+// reads the child's work, and the child.
 func calleesSession(t *testing.T) (s, child *agentsession.Session) {
 	t.Helper()
 	s, add := builder28(t, agentsession.Header{ID: "fl-main"})
@@ -65,6 +66,12 @@ func calleesSession(t *testing.T) (s, child *agentsession.Session) {
 	add(agentsession.NewItemEntry(openresponses.NewFunctionCallOutput("call_1", "started")))
 	event("elsewhere/1", elsewhere)
 	event("helper/1", spawned)
+	// A later call that reads the helper's work.
+	add(&agentsession.ItemEntry{Item: &openresponses.FunctionCall{CallID: "call_2", Name: "agent_read", Arguments: `{}`}, ResponseID: "resp_2"})
+	add(&agentsession.ResponseEntry{ResponseID: "resp_2", Model: "m-1", Status: openresponses.ResponseStatusCompleted})
+	read := agentsession.NewItemEntry(openresponses.NewFunctionCallOutput("call_2", "Halfway."))
+	read.FromLink = spawned
+	add(read)
 	if err := s.VerifyRecords(s.Leaf()); err != nil {
 		t.Fatal(err)
 	}
@@ -114,22 +121,26 @@ func TestFromLinkOfAnyCallee(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		held, slim bool
-		links      int // events naming a link of the session
-		kept       int // events keeping the name as atif:from_link
+		links      int // items naming a link of the session, an output among them
+		kept       int // items keeping the name as atif:from_link
 	}{
-		{"the child in the document", true, false, 1, 1},
-		{"no child", false, false, 0, 2},
+		{"the child in the document", true, false, 2, 1},
+		{"no child", false, false, 0, 3},
 		{"slim", false, true, 0, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			res := convertFixture(t, document(t, tt.held, false), Options{Slim: tt.slim})
 			doccheck.Check(t, Source, res.Report)
 			got := reread(t, res.Sessions[0])
-			links, kept := 0, 0
+			links, kept, outputs := 0, 0, 0
 			for _, e := range got.Entries() {
 				it, ok := e.(*agentsession.ItemEntry)
 				if !ok {
 					continue
+				}
+				_, output := it.Item.(*openresponses.FunctionCallOutput)
+				if output && (it.FromLink != "" || it.Unknown[Source+":from_link"] != nil) {
+					outputs++
 				}
 				if it.FromLink != "" {
 					links++
@@ -140,6 +151,9 @@ func TestFromLinkOfAnyCallee(t *testing.T) {
 				if _, ok := it.Unknown[Source+":from_link"]; ok {
 					kept++
 				}
+			}
+			if outputs != 1 && !tt.slim {
+				t.Errorf("%d outputs carry the name, want the one that read the child's work", outputs)
 			}
 			if links != tt.links || kept != tt.kept {
 				t.Errorf("%d items name a link and %d keep the name, want %d and %d", links, kept, tt.links, tt.kept)
@@ -198,9 +212,81 @@ func TestSummaryRequestRebuilt(t *testing.T) {
 			if _, ok := got.Unknown["item"]; ok {
 				t.Error("the compaction holds its step's item")
 			}
-			reported := slices.ContainsFunc(res.Report.Findings, func(f agentimport.Finding) bool { return f.Code == "atif/summary-request" })
+			reported := slices.ContainsFunc(res.Report.Findings, func(f agentimport.Finding) bool { return f.Code == "atif/request-not-rebuilt" })
 			if reported != (tt.edit == nil) {
-				t.Errorf("atif/summary-request reported %v", reported)
+				t.Errorf("atif/request-not-rebuilt reported %v", reported)
+			}
+		})
+	}
+}
+
+// TestNoHashNotGiven: a response from before a fold is in the exporter's
+// document without the history its request held, and one after it holds
+// everything: imported either way, every hash the session claims verifies,
+// and the original's is kept and reported where it does not.
+func TestNoHashNotGiven(t *testing.T) {
+	s, add := builder28(t, agentsession.Header{ID: "rh-main"})
+	add(&agentsession.ConfigEntry{Model: "m-1"})
+	turn := func(id, text string) string {
+		t.Helper()
+		asked := add(agentsession.NewItemEntry(openresponses.UserText(text)))
+		add(&agentsession.ItemEntry{Item: openresponses.AssistantText("Yes."), ResponseID: id})
+		r := &agentsession.ResponseEntry{ResponseID: id, Model: "m-1", Status: openresponses.ResponseStatusCompleted, RequestHash: "sha256:x"}
+		if err := s.SetRequestHash(r); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Verify(add(r)); err != nil {
+			t.Fatal(err)
+		}
+		return asked
+	}
+	turn("resp_1", "First.")
+	kept := turn("resp_2", "Second.")
+	comp, err := s.Compact(kept, openresponses.UserText("Summary."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(comp)
+	turn("resp_3", "Third.")
+	for _, tt := range []struct {
+		name string
+		slim bool
+		edit func(map[string]any)
+	}{{"entries", false, nil}, {"entries, slim", true, nil}, {"steps", false, withoutEntries}, {"steps, slim", true, withoutEntries}} {
+		t.Run(tt.name, func(t *testing.T) {
+			res := convertFixture(t, exportDoc(t, s, tt.edit), Options{Slim: tt.slim})
+			doccheck.Check(t, Source, res.Report)
+			got := reread(t, res.Sessions[0])
+			claimed, named, responses := 0, 0, 0
+			for _, e := range got.Entries() {
+				r, ok := e.(*agentsession.ResponseEntry)
+				if !ok {
+					continue
+				}
+				responses++
+				if r.RequestHash != "" {
+					claimed++
+					if err := got.Verify(r.ID); err != nil {
+						t.Errorf("%s: %v", r.ResponseID, err)
+					}
+				}
+				if r.Unknown[Source+":request_hash"] != nil {
+					named++
+				}
+			}
+			reported := 0
+			for _, f := range res.Report.Findings {
+				if f.Code == "atif/request-not-rebuilt" {
+					reported++
+				}
+			}
+			// The one before the fold, and none after it.
+			want := 1
+			if tt.slim {
+				want = 0
+			}
+			if responses != 2 || claimed != 1 || reported != 1 || named != want {
+				t.Errorf("%d responses, %d claim a hash, %d reported, %d kept as atif:request_hash; want 2, 1, 1, %d", responses, claimed, reported, named, want)
 			}
 		})
 	}
