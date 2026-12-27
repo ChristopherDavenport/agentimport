@@ -162,6 +162,11 @@ func (c *docConv) commitAt(i int, s *atif.Step, entries []agentsession.Entry, re
 	}
 	ids := make([]string, 0, len(entries))
 	for _, e := range entries {
+		if it, ok := e.(*agentsession.ItemEntry); ok {
+			if err := c.fromLink(i, it); err != nil {
+				return nil, err
+			}
+		}
 		id, err := c.appendEntry(e)
 		if err != nil {
 			return nil, err

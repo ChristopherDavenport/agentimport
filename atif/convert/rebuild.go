@@ -85,6 +85,9 @@ func (c *docConv) rebuildEntries(h agentsession.Header, recs map[string]json.Raw
 		if b, ok := bodies[id]; ok {
 			step = steps[id]
 			for k, v := range b {
+				if k == "item" && line["summary"] != nil {
+					continue // a summary's step shows it, and the entry holds no item
+				}
 				if _, set := line[k]; !set {
 					line[k] = v
 				}
@@ -472,11 +475,40 @@ func (c *docConv) appendNew(s *agentsession.Session, r *rebuilt, newID map[strin
 	}
 	e.Base().ID = ""
 	e.Base().Parent = parent
+	if err := c.summaryRequest(s, r, e, line["request"]); err != nil {
+		return "", err
+	}
 	id, err := s.Append(e)
 	if err != nil {
 		return "", fmt.Errorf("entry %s: %w", r.id, err)
 	}
 	return id, nil
+}
+
+// summaryRequest takes the request of its summary off a compaction that did
+// not rebuild to its id, where the path it is appended under no longer
+// rebuilds the request its hash is of, as one whose folded history the
+// document does not hold: a writer writes no such hash (RFC 0001, Request of
+// a summary, since 0.28). It is then atif:request, or left out under Slim.
+func (c *docConv) summaryRequest(s *agentsession.Session, r *rebuilt, e agentsession.Entry, raw json.RawMessage) error {
+	comp, ok := e.(*agentsession.CompactionEntry)
+	if !ok || comp.Request == nil || comp.Request.RequestHash == "" {
+		return nil
+	}
+	if hash, err := s.SummaryHashFor(comp.Parent, comp); err == nil && hash == comp.Request.RequestHash {
+		return nil
+	}
+	comp.Request = nil
+	if c.fam.opts.Slim {
+		c.addf(agentimport.Dropped, "atif/summary-request", r.step+1, "the request entry %s records of its summary, which the session's path does not rebuild, is left out", r.id)
+		return nil
+	}
+	c.addf(agentimport.Kept, "atif/summary-request", r.step+1, "the request entry %s records of its summary, which the session's path does not rebuild, is %s:request", r.id, Source)
+	if comp.Unknown == nil {
+		comp.Unknown = map[string]json.RawMessage{}
+	}
+	comp.Unknown[Source+":request"] = raw
+	return nil
 }
 
 // remapIDs replaces, in a JSON value, every string that is the id of an

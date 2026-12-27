@@ -5,6 +5,26 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Dependencies: agentsession v0.0.43 to its release of format 0.28, and the
+  openresponses it requires. Every converted session's header names
+  `agentsession/0.28`, which a reader of 0.27 refuses, and the goldens are
+  regenerated: no entry changes.
+
+- **ATIF: a document of agentsession's exporter whose item names a callee in
+  `from_link` is imported when it is mapped from its steps.** It was refused,
+  since the member was put back naming a link of the exported session, which
+  the new one does not hold; since format 0.28 any callee's link may be named,
+  a sub-agent's among them. The item now names the link written here for the
+  child, and where there is none, as for a callee in another system, the name
+  is kept as `atif:from_link` (`atif/from-link`).
+
+- **ATIF: a compaction rebuilt from the exporter's entries no longer holds its
+  step's item**, a copy of its summary that also kept it from its id. The
+  request of its summary (format 0.28), where the path here does not rebuild
+  the request its hash is of, is `atif:request` (`atif/summary-request`).
+
 ## v0.0.6 - 2026-12-05
 
 - Dependencies: openresponses v0.0.20 to v0.0.22, agentsession v0.0.42
