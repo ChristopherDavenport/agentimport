@@ -67,7 +67,7 @@ func (fam *family) one(in docInput, tgt target, report *agentimport.Report) ([]*
 		byTID:    map[string]*atif.Trajectory{},
 		counts:   map[string]int{},
 		firstAt:  map[string]int{},
-		spawnIDs: map[string]bool{},
+		spawnIDs: map[string]bool{}, native: map[*agentsession.LinkEntry]string{}, links: map[string]string{},
 	}
 	c.splitSidechains()
 	h, err := c.header()
@@ -200,6 +200,10 @@ type docConv struct {
 	spawnedBy      map[string]spawnRecord
 	// spawnIDs are the spawn_ids this session's links carry.
 	spawnIDs map[string]bool
+	// native is the entry of the exported session each link made from a
+	// reference stands for, and links the link entry each became.
+	native map[*agentsession.LinkEntry]string
+	links  map[string]string
 }
 
 // call is one tool call of the document.
@@ -829,7 +833,31 @@ func (c *docConv) appendEntry(e agentsession.Entry) (string, error) {
 		c.tail = tail
 	}
 	c.last = base.Timestamp
+	if l, ok := e.(*agentsession.LinkEntry); ok && c.native[l] != "" {
+		c.links[c.native[l]] = id
+	}
 	return id, nil
+}
+
+// fromLink makes the from_link the exporter carried for an item name the
+// link of this session made for the callee it names. That of a callee in
+// another system is no reference to a trajectory, and is kept in the
+// document's extra, so there is none to name: the member is then kept as
+// atif:from_link, since an item names no link its path does not hold.
+func (c *docConv) fromLink(i int, e *agentsession.ItemEntry) error {
+	native := e.FromLink
+	if native == "" {
+		return nil
+	}
+	if e.FromLink = c.links[native]; e.FromLink != "" {
+		return nil
+	}
+	if c.fam.opts.Slim {
+		c.addf(agentimport.Dropped, "atif/from-link", i+1, "the item's from_link names a link of the exported session that has no link here; it is left out")
+		return nil
+	}
+	c.addf(agentimport.Kept, "atif/from-link", i+1, "the item's from_link names a link of the exported session that has no link here; it is %s:from_link", Source)
+	return c.b.Member(e, "from_link", native)
 }
 
 // omit writes the omit setting an exporter's document records: the

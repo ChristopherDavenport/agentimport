@@ -544,6 +544,9 @@ func (c *docConv) spawnID(line int) string {
 
 // refMembers keeps what a reference holds beside the link made from it.
 func (c *docConv) refMembers(link *agentsession.LinkEntry, i int, ref *atif.Ref) error {
+	if c.exporter {
+		c.native[link] = str(object(ref.Ext)["entry_id"])
+	}
 	if err := c.keepExtra(link, i, ref.Ext); err != nil {
 		return err
 	}
