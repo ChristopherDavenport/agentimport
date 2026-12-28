@@ -7,8 +7,8 @@ versions may break the API.
 
 ## Unreleased
 
-- Dependencies: agentsession v0.0.43 to its release of format 0.28, and the
-  openresponses it requires. Every converted session's header names
+- Dependencies: agentsession v0.0.49, up from v0.0.43, and openresponses
+  v0.0.23, which it requires. Every converted session's header names
   `agentsession/0.28`, which a reader of 0.27 refuses, and the goldens are
   regenerated: no entry changes.
 
