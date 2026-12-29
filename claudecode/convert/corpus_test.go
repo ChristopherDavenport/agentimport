@@ -45,6 +45,11 @@ func TestCorpus(t *testing.T) {
 				want += a.Transcript.LineCount()
 			}
 		}
+		for _, w := range s.Workflows {
+			if w.Journal != nil {
+				want += w.Journal.LineCount()
+			}
+		}
 		if got := res.Report.Lines(); got != want {
 			t.Errorf("%s: report accounts for %d lines, the files hold %d", p, got, want)
 		}

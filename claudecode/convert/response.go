@@ -40,7 +40,7 @@ func (c *converter) response(r *claudecode.Response, tail string, st *pathState)
 		}
 		var parents []agentsession.EntryRef
 		var peer *claudecode.Agent
-		if a := c.agents[call.Use.ID]; a != nil && !c.cv.done[a.ID] && !c.linked(a) {
+		if a := c.agents[call.Use.ID]; a != nil && !c.cv.done[a] && !c.linked(a) {
 			if waitedFor(a, call.Result) {
 				if tail, parents, err = c.link(a, call, callID, tail); err != nil {
 					return "", err
@@ -54,6 +54,9 @@ func (c *converter) response(r *claudecode.Response, tail string, st *pathState)
 				if tail, err = c.peerLink(peer, call, callID, tail); err != nil {
 					return "", err
 				}
+			}
+			if tail, err = c.workflowLinks(call, callID, tail); err != nil {
+				return "", err
 			}
 			continue
 		}
@@ -110,6 +113,9 @@ func (c *converter) response(r *claudecode.Response, tail string, st *pathState)
 			if tail, err = c.peerLink(peer, call, callID, tail); err != nil {
 				return "", err
 			}
+		}
+		if tail, err = c.workflowLinks(call, callID, tail); err != nil {
+			return "", err
 		}
 		written[call.Result] = true
 		c.mark(call.Result, agentimport.LineMapped)
@@ -675,7 +681,7 @@ func (c *converter) link(a *claudecode.Agent, call *claudecode.Call, callID, tai
 	if err != nil {
 		return "", nil, err
 	}
-	sessions, leaf, err := c.cv.transcript(a.Transcript, c.cv.agentFile(a.ID), target{
+	sessions, leaf, err := c.cv.transcript(a.Transcript, c.cv.agentFile(a), target{
 		id: child, parent: c.t.id, spawnedBy: callID, agent: a, parentTr: c.tr,
 	})
 	if err != nil {

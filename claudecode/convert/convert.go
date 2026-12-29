@@ -63,15 +63,26 @@ func Convert(s *claudecode.Session, opts Options) (*agentimport.Result, error) {
 func convertReport(s *claudecode.Session, opts Options) (*agentimport.Result, error) {
 	cv := &conversion{opts: opts, report: agentimport.NewReport(Source), session: s}
 	cv.children = map[string][]*claudecode.Agent{}
-	cv.done = map[string]bool{}
-	cv.agentNo = map[string]int{}
+	cv.done = map[*claudecode.Agent]bool{}
+	cv.agentNo = map[*claudecode.Agent]int{}
+	cv.byID = map[string]*claudecode.Agent{}
+	cv.sessionOf = map[*claudecode.Agent]string{}
 	for i, a := range s.Agents {
-		cv.agentNo[a.ID] = i + 1
+		cv.agentNo[a] = i + 1
+		// An agent directly under subagents/, which comes first, keeps
+		// its ID from a workflow's of the same.
+		if cv.byID[a.ID] == nil {
+			cv.byID[a.ID] = a
+		}
 	}
 	for _, a := range s.Agents {
 		if a.Transcript == nil {
-			cv.report.Addf(agentimport.Dropped, "claudecode/agent-meta-only", cv.agentFile(a.ID), 0,
-				"sub-agent %s has a meta file and no transcript", cv.agentName(a.ID))
+			cv.report.Addf(agentimport.Dropped, "claudecode/agent-meta-only", cv.agentFile(a), 0,
+				"sub-agent %s has a meta file and no transcript", cv.agentName(a))
+			continue
+		}
+		// A workflow's agents are linked by their run, not as sub-agents.
+		if a.Workflow != "" {
 			continue
 		}
 		parent := ""
@@ -80,13 +91,9 @@ func convertReport(s *claudecode.Session, opts Options) (*agentimport.Result, er
 		}
 		cv.children[parent] = append(cv.children[parent], a)
 	}
-	cv.sessionOf = map[string]string{}
-	cv.transcripts = map[string]*claudecode.Transcript{}
-	for _, a := range s.Agents {
-		if a.Transcript != nil {
-			cv.transcripts[a.ID] = a.Transcript
-		}
-	}
+	cv.unread()
+	cv.matchWorkflows()
+	cv.placeJournals()
 	sessions, _, err := cv.transcript(s.Main, "", target{id: s.ID})
 	if err != nil {
 		return nil, err
@@ -98,22 +105,30 @@ func convertReport(s *claudecode.Session, opts Options) (*agentimport.Result, er
 	for {
 		progress := false
 		for _, a := range s.Agents {
-			if a.Transcript == nil || cv.done[a.ID] {
+			if a.Transcript == nil || cv.done[a] {
 				continue
 			}
-			if p := parentOf(a); p != "" && cv.waiting(p) {
+			p := cv.parentOf(a)
+			if p != nil && cv.waiting(p) {
 				continue
 			}
 			// The session it came from: its parent agent's, when that
 			// was converted, else the main one.
 			parentID, parentTr := s.ID, s.Main
-			if p := parentOf(a); p != "" && cv.sessionOf[p] != "" {
-				parentID, parentTr = cv.sessionOf[p], cv.transcripts[p]
+			if p != nil && cv.sessionOf[p] != "" {
+				parentID, parentTr = cv.sessionOf[p], p.Transcript
 			}
-			cv.report.Addf(agentimport.Lossy, "claudecode/agent-unlinked", cv.agentFile(a.ID), 0,
-				"no call in the transcripts spawned sub-agent %s; it is a session with parent_session alone", cv.agentName(a.ID))
-			more, _, err := cv.transcript(a.Transcript, cv.agentFile(a.ID), target{
-				id: agentsession.SubsessionID(parentID, "agent-"+a.ID), parent: parentID, agent: a, parentTr: parentTr,
+			id := agentsession.SubsessionID(parentID, "agent-"+a.ID)
+			if a.Workflow != "" {
+				id = workflowSessionID(parentID, a)
+				cv.report.Addf(agentimport.Lossy, "claudecode/workflow-unmatched", cv.agentFile(a), 0,
+					"no Workflow call is known to have launched the run of sub-agent %s; it is a session with parent_session alone", cv.agentName(a))
+			} else {
+				cv.report.Addf(agentimport.Lossy, "claudecode/agent-unlinked", cv.agentFile(a), 0,
+					"no call in the transcripts spawned sub-agent %s; it is a session with parent_session alone", cv.agentName(a))
+			}
+			more, _, err := cv.transcript(a.Transcript, cv.agentFile(a), target{
+				id: id, parent: parentID, agent: a, parentTr: parentTr,
 			})
 			if err != nil {
 				return nil, err
@@ -128,22 +143,23 @@ func convertReport(s *claudecode.Session, opts Options) (*agentimport.Result, er
 	return &agentimport.Result{Report: cv.report, Sessions: sessions}, nil
 }
 
-func parentOf(a *claudecode.Agent) string {
-	if a.Meta == nil {
-		return ""
+// parentOf is the agent whose session a came from: the one whose
+// transcript holds the call that launched its workflow run, or the one
+// its meta file names; nil for the main session.
+func (cv *conversion) parentOf(a *claudecode.Agent) *claudecode.Agent {
+	if call, ok := cv.launchedBy[a]; ok {
+		return call.owner
 	}
-	return a.Meta.ParentAgentID
+	if a.Meta != nil && a.Meta.ParentAgentID != "" {
+		return cv.byID[a.Meta.ParentAgentID]
+	}
+	return nil
 }
 
-// waiting reports whether agent id has a transcript not yet converted,
+// waiting reports whether agent a has a transcript not yet converted,
 // whose conversion may link its children.
-func (cv *conversion) waiting(id string) bool {
-	for _, a := range cv.session.Agents {
-		if a.ID == id {
-			return a.Transcript != nil && !cv.done[a.ID]
-		}
-	}
-	return false
+func (cv *conversion) waiting(a *claudecode.Agent) bool {
+	return a.Transcript != nil && !cv.done[a]
 }
 
 // conversion is one Convert call across the main transcript and its
@@ -153,28 +169,36 @@ type conversion struct {
 	report  *agentimport.Report
 	session *claudecode.Session
 	// children lists the agents by the agent that spawned them, "" for
-	// the main transcript.
+	// the main transcript, and byID finds an agent by its ID.
 	children map[string][]*claudecode.Agent
-	done     map[string]bool
-	// sessionOf maps an agent to the session it became, and
-	// transcripts to its transcript.
-	sessionOf   map[string]string
-	transcripts map[string]*claudecode.Transcript
+	byID     map[string]*claudecode.Agent
+	done     map[*claudecode.Agent]bool
+	// sessionOf maps an agent to the session it became.
+	sessionOf map[*claudecode.Agent]string
 	// agentNo numbers the sub-agents in the session's order, so the
 	// report names an agent's file without its ID, an identity value.
-	agentNo map[string]int
+	agentNo map[*claudecode.Agent]int
+	// launchedBy maps a workflow's agent to the call that launched it,
+	// and records holds the journal records each session takes, nil
+	// being the main one's.
+	launchedBy map[*claudecode.Agent]callRef
+	records    map[*claudecode.Agent][]journalRecord
 }
 
 // agentFile names a sub-agent's transcript in the report:
 // subagents/agent-#<n>, the agent's place among the session's, never
-// its ID.
-func (cv *conversion) agentFile(id string) string {
-	return fmt.Sprintf("subagents/agent-#%d", cv.agentNo[id])
+// its ID, under its workflow run's place when it has one.
+func (cv *conversion) agentFile(a *claudecode.Agent) string {
+	dir := "subagents"
+	if a.Workflow != "" {
+		dir = cv.workflowDir(a.Workflow)
+	}
+	return fmt.Sprintf("%s/agent-#%d", dir, cv.agentNo[a])
 }
 
 // agentName names a sub-agent in a finding's detail, by its place.
-func (cv *conversion) agentName(id string) string {
-	return fmt.Sprintf("#%d", cv.agentNo[id])
+func (cv *conversion) agentName(a *claudecode.Agent) string {
+	return fmt.Sprintf("#%d", cv.agentNo[a])
 }
 
 // target is the session a transcript becomes.
@@ -195,8 +219,8 @@ type target struct {
 // the session's leaf is.
 func (cv *conversion) transcript(tr *claudecode.Transcript, file string, t target) ([]*agentsession.Session, string, error) {
 	if t.agent != nil {
-		cv.done[t.agent.ID] = true
-		cv.sessionOf[t.agent.ID] = t.id
+		cv.done[t.agent] = true
+		cv.sessionOf[t.agent] = t.id
 	}
 	h, err := cv.header(tr, file, t)
 	if err != nil {
@@ -215,8 +239,8 @@ func (cv *conversion) transcript(tr *claudecode.Transcript, file string, t targe
 	out := []*agentsession.Session{read}
 	for _, ch := range c.spawned {
 		if ch.sessions == nil {
-			more, _, err := cv.transcript(ch.agent.Transcript, cv.agentFile(ch.agent.ID), target{
-				id: ch.id, parent: t.id, agent: ch.agent, parentTr: tr,
+			more, _, err := cv.transcript(ch.agent.Transcript, cv.agentFile(ch.agent), target{
+				id: ch.id, parent: t.id, spawnedBy: ch.spawnedBy, agent: ch.agent, parentTr: tr,
 			})
 			if err != nil {
 				return nil, "", err
@@ -294,6 +318,15 @@ func (cv *conversion) header(tr *claudecode.Transcript, file string, t target) (
 			return h, err
 		}
 		h.Extra[Source+":envelope"] = raw
+	}
+	if t.agent != nil && t.agent.Workflow != "" {
+		// Kept under Slim too: it is what groups a run's agents.
+		raw, err := json.Marshal(t.agent.Workflow)
+		if err != nil {
+			return h, err
+		}
+		h.Extra[Source+":workflow"] = raw
+		cv.report.Addf(agentimport.Kept, "claudecode/workflow", file, 0, "the sub-agent's workflow run is the header member %s:workflow", Source)
 	}
 	if t.agent != nil && t.agent.Meta == nil && t.agent.MetaErr != nil {
 		if json.Valid(t.agent.MetaRaw) && !cv.opts.Slim {
