@@ -2,7 +2,9 @@ package convert
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"slices"
 	"strings"
@@ -51,8 +53,13 @@ func workflowSessionID(parent string, a *claudecode.Agent) string {
 // workflowDir names a run's directory in the report, by its place: its
 // name is a native identifier, as an agent's is.
 func (cv *conversion) workflowDir(name string) string {
-	i := slices.IndexFunc(cv.session.Workflows, func(w *claudecode.Workflow) bool { return w.Name == name })
-	return fmt.Sprintf("subagents/workflows/#%d", i+1)
+	return fmt.Sprintf("subagents/workflows/#%d", cv.workflowNo(name))
+}
+
+// workflowNo is a run's place among the session's, from 1; 0 for a name
+// that is no run's.
+func (cv *conversion) workflowNo(name string) int {
+	return 1 + slices.IndexFunc(cv.session.Workflows, func(w *claudecode.Workflow) bool { return w.Name == name })
 }
 
 // matchWorkflows finds the call that launched each workflow agent: the
@@ -353,20 +360,45 @@ func (c *converter) journal(tail string) (string, error) {
 	return tail, nil
 }
 
+// reason is why a file could not be read, without its path, which names
+// the agent and the run.
+func reason(err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return agentimport.ErrorText(err)
+}
+
 // unread reports what under subagents/ was not read. An agent's and a
 // run's names are left out of the paths.
 func (cv *conversion) unread() {
 	for _, u := range cv.session.Unread {
 		parts := strings.Split(u.Path, "/")
-		if len(parts) > 3 && parts[1] == "workflows" {
-			parts = append(strings.Split(cv.workflowDir(parts[2]), "/"), parts[3:]...)
+		if len(parts) > 2 && parts[1] == "workflows" {
+			switch run := parts[2]; {
+			case cv.workflowNo(run) > 0:
+				parts = append(strings.Split(cv.workflowDir(run), "/"), parts[3:]...)
+			case strings.HasPrefix(run, "wf_"):
+				// A file named for a run that is not listed as one.
+				parts[2] = "wf_<id>" + path.Ext(run)
+			}
 		}
 		for i, p := range parts {
 			if strings.HasPrefix(p, "agent-") {
-				parts[i] = "agent-<id>" + path.Ext(p)
+				ext := path.Ext(p)
+				if strings.HasSuffix(p, ".meta.json") {
+					ext = ".meta.json"
+				}
+				parts[i] = "agent-<id>" + ext
 			}
 		}
 		name := strings.Join(parts, "/")
+		if u.Err != nil {
+			cv.report.Addf(agentimport.Dropped, "claudecode/subagents-unreadable", name, 0,
+				"%q could not be read: %s", name, reason(u.Err))
+			continue
+		}
 		count := fmt.Sprint(u.Files)
 		if u.More {
 			count += " or more"

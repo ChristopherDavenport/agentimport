@@ -13,7 +13,9 @@ versions may break the API.
   call by a `subsession` link, its journal records kept in it; a
   directory walk no longer writes one as a session of its own, and
   anything else under `subagents/` that is not read is now a finding
-  (`claudecode/subagents-unread`), which `-strict` fails on.
+  (`claudecode/subagents-unread`), which `-strict` fails on. A file of a
+  run that cannot be read is a finding too
+  (`claudecode/subagents-unreadable`), not a failed session.
   A main session already in a store has no links to them: convert it
   again with `-force`. `claudecode.Session` gains `Workflows`, `Unread`
   and `MoreUnread`, and `claudecode.Agent` `Workflow`. (#54)

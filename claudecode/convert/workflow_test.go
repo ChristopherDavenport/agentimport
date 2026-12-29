@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ChristopherDavenport/agentimport"
+	"github.com/ChristopherDavenport/agentimport/claudecode"
 	"github.com/ChristopherDavenport/agentsession"
 	"github.com/ChristopherDavenport/openresponses"
 )
@@ -238,5 +239,169 @@ func TestWorkflowMatch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestSubagentsUnreadable: a file or directory under workflows/ that
+// cannot be read is a finding and the rest of the session converts; a
+// sub-agent's own directly under subagents/ fails the session, as a
+// missing subagents directory does not.
+func TestSubagentsUnreadable(t *testing.T) {
+	const sid = "55555555-5555-4555-8555-000000000001"
+	// The agents of the bad run, of the good one and directly under
+	// subagents/, and the runs' names, none of which the report may hold.
+	const bad, good, own = "zzbad", "zzgood", "zzown"
+	const badRun, goodRun = "wf_aaaa", "wf_bbbb"
+	build := func(t *testing.T) (main, sub string) {
+		dir := t.TempDir()
+		sub = filepath.Join(dir, sid, "subagents")
+		write := func(p string, lines ...string) {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		agent := func(dir, id string) {
+			write(filepath.Join(dir, "agent-"+id+".jsonl"), fmt.Sprintf(`{"type":"user","uuid":"%s","parentUuid":null,"timestamp":"2026-09-01T10:00:03Z","message":{"role":"user","content":"part"},"isSidechain":true,"agentId":"%s","sessionId":"%s"}`, id, id, sid))
+			write(filepath.Join(dir, "agent-"+id+".meta.json"), `{"agentType":"workflow-subagent"}`)
+		}
+		main = filepath.Join(dir, sid+".jsonl")
+		write(main, `{"type":"user","uuid":"u0","parentUuid":null,"timestamp":"2026-09-01T10:00:00Z","message":{"role":"user","content":"go"},"sessionId":"`+sid+`"}`)
+		agent(sub, own)
+		for run, id := range map[string]string{badRun: bad, goodRun: good} {
+			agent(filepath.Join(sub, "workflows", run), id)
+			write(filepath.Join(sub, "workflows", run, "journal.jsonl"), `{"type":"started","key":"k","agentId":"`+id+`"}`)
+		}
+		return main, sub
+	}
+	// dangle leaves a link to nothing in p's place, as a file removed
+	// under a reader is; deny takes p's permissions away.
+	dangle := func(t *testing.T, p string) {
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(t.TempDir(), "none"), p); err != nil {
+			t.Skip(err)
+		}
+	}
+	deny := func(t *testing.T, p string) {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, info.Mode()) })
+		if f, err := os.Open(p); err == nil {
+			f.Close()
+			t.Skip("permissions do not stop this user")
+		}
+	}
+	const gone, denied = "no such file or directory", "permission denied"
+
+	for _, p := range []string{"agent-" + own + ".jsonl", "agent-" + own + ".meta.json"} {
+		for name, spoil := range map[string]func(*testing.T, string){"dangling": dangle, "denied": deny} {
+			t.Run(name+" "+p, func(t *testing.T) {
+				main, sub := build(t)
+				spoil(t, filepath.Join(sub, p))
+				if s, err := claudecode.Open(main); err == nil {
+					t.Errorf("opened with %d agents and unread %+v; want an error", len(s.Agents), s.Unread)
+				}
+			})
+		}
+	}
+
+	run := filepath.Join("workflows", badRun)
+	for _, tc := range []struct {
+		name, path string
+		spoil      func(*testing.T, string)
+		want       string // the finding's path
+		why        string
+		agents     []string
+	}{
+		{"denied workflows", "workflows", deny, "subagents/workflows", denied, []string{own}},
+		{"denied run", run, deny, "subagents/workflows/#1", denied, []string{own, good}},
+		{"denied journal", filepath.Join(run, "journal.jsonl"), deny, "subagents/workflows/#1/journal.jsonl", denied, []string{own, bad, good}},
+		{"dangling journal", filepath.Join(run, "journal.jsonl"), dangle, "subagents/workflows/#1/journal.jsonl", gone, []string{own, bad, good}},
+		{"denied transcript", filepath.Join(run, "agent-"+bad+".jsonl"), deny, "subagents/workflows/#1/agent-<id>.jsonl", denied, []string{own, good}},
+		{"dangling transcript", filepath.Join(run, "agent-"+bad+".jsonl"), dangle, "subagents/workflows/#1/agent-<id>.jsonl", gone, []string{own, good}},
+		{"denied meta", filepath.Join(run, "agent-"+bad+".meta.json"), deny, "subagents/workflows/#1/agent-<id>.meta.json", denied, []string{own, bad, good}},
+		{"dangling meta", filepath.Join(run, "agent-"+bad+".meta.json"), dangle, "subagents/workflows/#1/agent-<id>.meta.json", gone, []string{own, bad, good}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			main, sub := build(t)
+			tc.spoil(t, filepath.Join(sub, tc.path))
+			// convertFixture checks that the tally is of the lines read.
+			_, res := convertFixture(t, main, Options{})
+			verifyLinks(t, res)
+			children := sessionsByNative(t, res)
+			var got []string
+			for id := range children {
+				got = append(got, id)
+			}
+			slices.Sort(got)
+			want := slices.Sorted(slices.Values(tc.agents))
+			if !slices.Equal(got, want) {
+				t.Errorf("agents %v, want %v", got, want)
+			}
+			var found []string
+			for _, f := range res.Report.Findings {
+				switch f.Code {
+				case "claudecode/subagents-unreadable":
+					found = append(found, f.Detail)
+				case "claudecode/agent-meta-only":
+					t.Errorf("an unread transcript is reported as never written: %+v", f)
+				}
+			}
+			if w := []string{fmt.Sprintf("%q could not be read: %s", tc.want, tc.why)}; !slices.Equal(found, w) {
+				t.Errorf("findings %q, want %q", found, w)
+			}
+			noNames(t, res, badRun, goodRun, bad, good)
+		})
+	}
+
+	// A symlinked run is not entered, and is named by its place.
+	t.Run("symlinked run", func(t *testing.T) {
+		main, sub := build(t)
+		p := filepath.Join(sub, run)
+		outside := filepath.Join(t.TempDir(), "elsewhere")
+		if err := os.Rename(p, outside); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, p); err != nil {
+			t.Skip(err)
+		}
+		_, res := convertFixture(t, main, Options{})
+		if n := len(res.Sessions); n != 3 {
+			t.Errorf("%d sessions, want the main one and two agents", n)
+		}
+		var found []string
+		for _, f := range res.Report.Findings {
+			if f.Code == "claudecode/subagents-unread" {
+				found = append(found, f.Detail)
+			}
+		}
+		if w := []string{`"subagents/workflows/#1" is not read (files: 1)`}; !slices.Equal(found, w) {
+			t.Errorf("findings %q, want %q", found, w)
+		}
+		noNames(t, res, badRun, goodRun, bad)
+	})
+}
+
+// noNames checks that the report holds none of the native names given.
+func noNames(t *testing.T, res *agentimport.Result, names ...string) {
+	t.Helper()
+	raw, err := json.Marshal(res.Report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		if strings.Contains(string(raw), n) {
+			t.Errorf("the report names %s", n)
+		}
 	}
 }

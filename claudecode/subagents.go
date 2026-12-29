@@ -103,8 +103,9 @@ func readJournal(p string) (*Journal, error) {
 	return j, err
 }
 
-// Unread is a file or directory under subagents/ the reader does not
-// understand, and so did not read.
+// Unread is a file or directory under subagents/ that was not read: one
+// the reader does not understand, or one under workflows/ it could not
+// read, Err saying why.
 type Unread struct {
 	// Path is relative to the session's directory, with slashes.
 	Path string
@@ -112,6 +113,7 @@ type Unread struct {
 	// counted up to MaxUnreadFiles, More saying there are more.
 	Files int
 	More  bool
+	Err   error
 }
 
 // MaxUnread bounds the paths [Session.Unread] lists, and MaxUnreadFiles
@@ -121,48 +123,102 @@ const (
 	MaxUnreadFiles = 10000
 )
 
-// subagents reads <session>/subagents, dir, into s.
+// subagents reads <session>/subagents, dir, into s. A session need not
+// have one. A sub-agent's file there that cannot be read fails the
+// session; what is under workflows/ is listed as unread instead, and the
+// rest read.
 func (s *Session) subagents(dir string) error {
+	entries, err := os.ReadDir(dir)
+	// Only the directory itself may be missing: a file gone from under
+	// it, or a link to none, is a sub-agent not read.
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	direct := agentSet{}
 	var runs []*Agent
-	err := s.walk(dir, "subagents", func(e os.DirEntry, p, rel string) (bool, error) {
+	err = s.each(entries, dir, "subagents", func(e os.DirEntry, p, rel string) (bool, error) {
 		if e.Name() != "workflows" || !e.IsDir() {
 			return direct.read(e, p)
 		}
-		return true, s.walk(p, rel, func(e os.DirEntry, p, rel string) (bool, error) {
-			// A symlink is not a directory here, as to FindSessions.
-			if !e.IsDir() {
-				return false, nil
-			}
-			w := &Workflow{Name: e.Name()}
-			agents := agentSet{}
-			err := s.walk(p, rel, func(e os.DirEntry, p, _ string) (bool, error) {
-				if e.Name() != "journal.jsonl" || e.IsDir() {
-					return agents.read(e, p)
-				}
-				j, err := readJournal(p)
-				w.Journal = j
-				return true, err
-			})
-			for _, a := range agents.sorted() {
-				a.Workflow = w.Name
-				runs = append(runs, a)
-			}
-			s.Workflows = append(s.Workflows, w)
-			return true, err
-		})
+		runs = s.workflows(p, rel)
+		return true, nil
 	})
 	s.Agents = append(direct.sorted(), runs...)
 	return err
 }
 
-// walk calls read for each entry of dir, which is rel in the session's
-// directory, and records as unread each entry read does not take.
-func (s *Session) walk(dir, rel string, read func(e os.DirEntry, p, rel string) (bool, error)) error {
+// workflows reads the runs under dir and returns their agents.
+func (s *Session) workflows(dir, rel string) []*Agent {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return err
+		s.unreadable(rel, err)
+		return nil
 	}
+	var out []*Agent
+	// No reader of an entry here fails: each lists what it cannot read.
+	_ = s.each(entries, dir, rel, func(e os.DirEntry, p, rel string) (bool, error) {
+		// A symlink is not a directory here, as to FindSessions; it is
+		// still counted as a run, one not read.
+		if e.Type()&fs.ModeSymlink != 0 {
+			s.Workflows = append(s.Workflows, &Workflow{Name: e.Name()})
+		}
+		if !e.IsDir() {
+			return false, nil
+		}
+		w := &Workflow{Name: e.Name()}
+		s.Workflows = append(s.Workflows, w)
+		out = append(out, s.run(w, p, rel)...)
+		return true, nil
+	})
+	return out
+}
+
+// run reads one run's directory into w and returns its agents.
+func (s *Session) run(w *Workflow, dir, rel string) []*Agent {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		s.unreadable(rel, err)
+		return nil
+	}
+	agents := agentSet{}
+	// An agent whose transcript cannot be read is left out, meta file and
+	// all: the finding for the transcript stands for it.
+	var lost []string
+	_ = s.each(entries, dir, rel, func(e os.DirEntry, p, rel string) (bool, error) {
+		if e.Name() == "journal.jsonl" && !e.IsDir() {
+			j, err := readJournal(p)
+			if err != nil {
+				s.unreadable(rel, err)
+				return true, nil
+			}
+			w.Journal = j
+			return true, nil
+		}
+		ok, err := agents.read(e, p)
+		if err != nil {
+			s.unreadable(rel, err)
+			if id, isTranscript := strings.CutSuffix(e.Name(), ".jsonl"); isTranscript {
+				lost = append(lost, strings.TrimPrefix(id, "agent-"))
+			}
+		}
+		return ok, nil
+	})
+	for _, id := range lost {
+		delete(agents, id)
+	}
+	out := agents.sorted()
+	for _, a := range out {
+		a.Workflow = w.Name
+	}
+	return out
+}
+
+// each calls read for each of the entries of dir, which is rel in the
+// session's directory, and records as unread each one read does not take.
+func (s *Session) each(entries []os.DirEntry, dir, rel string, read func(e os.DirEntry, p, rel string) (bool, error)) error {
 	for _, e := range entries {
 		p, r := filepath.Join(dir, e.Name()), path.Join(rel, e.Name())
 		ok, err := read(e, p, r)
@@ -177,12 +233,8 @@ func (s *Session) walk(dir, rel string, read func(e os.DirEntry, p, rel string) 
 }
 
 func (s *Session) unread(e os.DirEntry, p, rel string) {
-	if len(s.Unread) == MaxUnread {
-		s.MoreUnread++
-		return
-	}
 	u := Unread{Path: rel, Files: 1}
-	if e.IsDir() {
+	if e.IsDir() && len(s.Unread) < MaxUnread {
 		u.Files = 0
 		// The count is all that is wanted, so what cannot be listed is
 		// left out of it rather than failing the session.
@@ -197,6 +249,18 @@ func (s *Session) unread(e os.DirEntry, p, rel string) {
 			u.Files++
 			return nil
 		})
+	}
+	s.list(u)
+}
+
+func (s *Session) unreadable(rel string, err error) {
+	s.list(Unread{Path: rel, Files: 1, Err: err})
+}
+
+func (s *Session) list(u Unread) {
+	if len(s.Unread) == MaxUnread {
+		s.MoreUnread++
+		return
 	}
 	s.Unread = append(s.Unread, u)
 }

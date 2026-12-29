@@ -229,8 +229,6 @@ func collect(args []string, from string) ([]input, []skipped, error) {
 			}
 			s, err := detect(p)
 			switch {
-			case isWorkflowJournal(p):
-				skip = append(skip, skipped{p, "a Claude Code workflow journal, converted with its main session"})
 			case err != nil:
 				skip = append(skip, skipped{p, err.Error()})
 			case s.name == ccconvert.Source && isSubagent(p):
@@ -253,13 +251,6 @@ func isSubagent(p string) bool {
 		dir = filepath.Dir(up)
 	}
 	return filepath.Base(dir) == "subagents" && strings.HasPrefix(filepath.Base(p), "agent-")
-}
-
-// isWorkflowJournal reports whether a path is a Claude Code workflow
-// run's journal, <session>/subagents/workflows/<run>/journal.jsonl.
-func isWorkflowJournal(p string) bool {
-	up := filepath.Dir(filepath.Dir(p))
-	return filepath.Base(p) == "journal.jsonl" && filepath.Base(up) == "workflows" && filepath.Base(filepath.Dir(up)) == "subagents"
 }
 
 // probeLines is how many lines detection reads; probeLineSize the

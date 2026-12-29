@@ -181,10 +181,11 @@ type Session struct {
 	// Agents holds the agents directly under subagents/, ordered by ID,
 	// then those of each workflow run.
 	Agents []*Agent
-	// Workflows lists the runs under subagents/workflows, by name.
+	// Workflows lists the runs under subagents/workflows, by name, those
+	// that could not be read among them.
 	Workflows []*Workflow
-	// Unread lists what under subagents/ the reader does not understand,
-	// the first MaxUnread of them; MoreUnread counts the rest.
+	// Unread lists what under subagents/ was not read, the first
+	// MaxUnread of them; MoreUnread counts the rest.
 	Unread     []Unread
 	MoreUnread int
 }
@@ -249,11 +250,7 @@ func Open(path string) (*Session, error) {
 	}
 	id := strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	s := &Session{ID: id, Main: main}
-	err = s.subagents(filepath.Join(filepath.Dir(path), id, "subagents"))
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	}
-	if err != nil {
+	if err := s.subagents(filepath.Join(filepath.Dir(path), id, "subagents")); err != nil {
 		return nil, err
 	}
 	return s, nil

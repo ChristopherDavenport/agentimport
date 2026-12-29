@@ -194,8 +194,7 @@ func TestConvertFixtures(t *testing.T) {
 		}
 	}
 	for _, s := range res.Skipped {
-		if !strings.Contains(s.Path, "golden") && !strings.Contains(s.Path, "/subagents/agent-") &&
-			!strings.HasSuffix(s.Reason, "converted with its main session") &&
+		if !strings.Contains(s.Path, "golden") && !strings.Contains(s.Path, "/subagents/") &&
 			s.Reason != "a Codex sub-agent's rollout, converted with its parent" &&
 			s.Reason != "an ATIF continuation or sub-agent file, converted with the document naming it" &&
 			s.Reason != "a Roo sub-task, converted with the task that delegated to it" &&
@@ -221,8 +220,8 @@ func TestWorkflowWalk(t *testing.T) {
 	for _, s := range skip {
 		reasons[s.Reason]++
 	}
-	if reasons["a Claude Code sub-agent transcript, converted with its main session"] != 3 ||
-		reasons["a Claude Code workflow journal, converted with its main session"] != 1 {
+	// The journal is skipped too, as no session of any source.
+	if reasons["a Claude Code sub-agent transcript, converted with its main session"] != 3 {
 		t.Errorf("skipped %v", reasons)
 	}
 	store := t.TempDir()

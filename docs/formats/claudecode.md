@@ -137,6 +137,13 @@ Otherwise the agent has `parent_session` alone
 (`claudecode/workflow-unmatched`): a `peer` link needs the `call_id` of
 a call (RFC 0001, link), so there is none to write.
 
+Calls are looked for in the main transcript and in the sub-agents
+directly under `subagents/`. A `Workflow` call made by a workflow agent
+is not matched, so its run's agents are `claudecode/workflow-unmatched`.
+An agent's file named on the command line by itself, without its main
+transcript, still converts as a session of its own with no parent; only
+a directory walk skips it.
+
 A matched agent has `spawned_by` and a `subsession` link carrying the
 call's `call_id`, one link an agent, so that a reader of the parent's
 cost counts the run's. The links follow the call's output and the output
@@ -151,8 +158,13 @@ transcript in the run is on the session of the call that launched the
 run, or the main one (`claudecode/journal-unplaced`).
 
 Anything else under `subagents/` is not read, and each such path is a
-`claudecode/subagents-unread` finding with the number of files; past 100
-paths they are counted together. Symlinked directories are not entered.
+`claudecode/subagents-unread` finding with the number of files.
+Symlinked directories are not entered. A directory or file under
+`workflows/` that cannot be read (no permission, gone, a link to
+nothing) is a `claudecode/subagents-unreadable` finding, and the rest of
+the session is converted; a sub-agent's file directly under `subagents/`
+that cannot be read fails the session. Past 100 paths, of both kinds,
+they are counted together.
 
 ### What a parent's totals leave out
 
@@ -329,6 +341,7 @@ the codes marked "kept, or dropped" are dropped instead.
 | `claudecode/fork-copied-response` | lossy | A fork's copy of the parent's response has no usage on its response entry, so the call counts once; the usage is in `claudecode:usage` and `claudecode:copied` marks it. |
 | `claudecode/journal-unplaced` | lossy | A workflow journal record's agent has no transcript in the run; the record is on the parent's session. |
 | `claudecode/subagents-unread` | dropped | A file or directory under `subagents/` the reader does not understand is not read; the finding names it and counts its files. |
+| `claudecode/subagents-unreadable` | dropped | A file or directory under `subagents/workflows/` could not be read and is not converted; the finding names it and says why. Its lines are not in the tally, which counts lines read. |
 | `claudecode/workflow` | kept | A workflow agent's run is the header member `claudecode:workflow`. |
 | `claudecode/workflow-inferred` | lossy | No result names a workflow run; it is linked to the session's one `Workflow` call because there is no other call and no other run. |
 | `claudecode/workflow-journal` | kept, or dropped | A record of a workflow's `journal.jsonl` is a `claudecode:journal` custom entry. |
