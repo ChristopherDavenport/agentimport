@@ -357,7 +357,11 @@ func TestSubagentsUnreadable(t *testing.T) {
 					t.Errorf("an unread transcript is reported as never written: %+v", f)
 				}
 			}
-			if w := []string{fmt.Sprintf("%q could not be read: %s", tc.want, tc.why)}; !slices.Equal(found, w) {
+			lost := ""
+			if strings.HasSuffix(tc.want, ".jsonl") && !strings.HasSuffix(tc.want, "journal.jsonl") {
+				lost = "; its agent is not converted and its usage is not counted"
+			}
+			if w := []string{fmt.Sprintf("%q could not be read: %s%s", tc.want, tc.why, lost)}; !slices.Equal(found, w) {
 				t.Errorf("findings %q, want %q", found, w)
 			}
 			noNames(t, res, badRun, goodRun, bad, good)

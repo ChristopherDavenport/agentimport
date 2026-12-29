@@ -163,8 +163,9 @@ Symlinked directories are not entered. A directory or file under
 `workflows/` that cannot be read (no permission, gone, a link to
 nothing) is a `claudecode/subagents-unreadable` finding, and the rest of
 the session is converted; a sub-agent's file directly under `subagents/`
-that cannot be read fails the session. Past 100 paths, of both kinds,
-they are counted together.
+that cannot be read fails the session. Past 100 paths, those that are
+not understood are counted together; one that cannot be read always has a
+finding of its own.
 
 ### What a parent's totals leave out
 

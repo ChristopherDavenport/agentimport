@@ -184,8 +184,9 @@ type Session struct {
 	// Workflows lists the runs under subagents/workflows, by name, those
 	// that could not be read among them.
 	Workflows []*Workflow
-	// Unread lists what under subagents/ was not read, the first
-	// MaxUnread of them; MoreUnread counts the rest.
+	// Unread lists what under subagents/ was not read: each thing that
+	// could not be, and what is not understood until it holds MaxUnread;
+	// MoreUnread counts the rest.
 	Unread     []Unread
 	MoreUnread int
 }

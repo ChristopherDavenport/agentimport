@@ -395,8 +395,12 @@ func (cv *conversion) unread() {
 		}
 		name := strings.Join(parts, "/")
 		if u.Err != nil {
+			lost := ""
+			if strings.HasSuffix(name, "/agent-<id>.jsonl") {
+				lost = "; its agent is not converted and its usage is not counted"
+			}
 			cv.report.Addf(agentimport.Dropped, "claudecode/subagents-unreadable", name, 0,
-				"%q could not be read: %s", name, reason(u.Err))
+				"%q could not be read: %s%s", name, reason(u.Err), lost)
 			continue
 		}
 		count := fmt.Sprint(u.Files)

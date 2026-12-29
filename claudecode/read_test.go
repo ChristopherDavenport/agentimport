@@ -197,6 +197,36 @@ func TestOpenUnread(t *testing.T) {
 	}
 }
 
+// What could not be read is listed however many unknown files there are, so
+// that an agent lost is never a number among them.
+func TestOpenListsEachUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	const id = "44444444-4444-4444-8444-000000000002"
+	run := filepath.Join(dir, id, "subagents", "workflows", "wf_x")
+	if err := os.MkdirAll(run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{filepath.Join(dir, id+".jsonl")}
+	for i := range MaxUnread + 5 {
+		files = append(files, filepath.Join(run, fmt.Sprintf("a-other-%03d", i)))
+	}
+	for _, p := range files {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "none"), filepath.Join(run, "agent-z.jsonl")); err != nil {
+		t.Skip(err)
+	}
+	s, err := Open(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Unread) != MaxUnread+1 || s.MoreUnread != 5 || s.Unread[MaxUnread].Err == nil {
+		t.Errorf("%d listed and %d more, the last %+v", len(s.Unread), s.MoreUnread, s.Unread[len(s.Unread)-1])
+	}
+}
+
 // TestFindSessions walks trees whose directory names the old finder
 // skipped on sight: a fixture directory called "subagents", and a root
 // called "memory" or "tool-results". A session's own directory, beside

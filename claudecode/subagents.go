@@ -116,8 +116,8 @@ type Unread struct {
 	Err   error
 }
 
-// MaxUnread bounds the paths [Session.Unread] lists, and MaxUnreadFiles
-// the files counted under one.
+// MaxUnread bounds the paths not understood that [Session.Unread] lists,
+// and MaxUnreadFiles the files counted under one.
 const (
 	MaxUnread      = 100
 	MaxUnreadFiles = 10000
@@ -233,8 +233,12 @@ func (s *Session) each(entries []os.DirEntry, dir, rel string, read func(e os.Di
 }
 
 func (s *Session) unread(e os.DirEntry, p, rel string) {
+	if len(s.Unread) >= MaxUnread {
+		s.MoreUnread++
+		return
+	}
 	u := Unread{Path: rel, Files: 1}
-	if e.IsDir() && len(s.Unread) < MaxUnread {
+	if e.IsDir() {
 		u.Files = 0
 		// The count is all that is wanted, so what cannot be listed is
 		// left out of it rather than failing the session.
@@ -250,19 +254,13 @@ func (s *Session) unread(e os.DirEntry, p, rel string) {
 			return nil
 		})
 	}
-	s.list(u)
-}
-
-func (s *Session) unreadable(rel string, err error) {
-	s.list(Unread{Path: rel, Files: 1, Err: err})
-}
-
-func (s *Session) list(u Unread) {
-	if len(s.Unread) == MaxUnread {
-		s.MoreUnread++
-		return
-	}
 	s.Unread = append(s.Unread, u)
+}
+
+// unreadable lists what could not be read, past MaxUnread too: each may be
+// an agent lost, which a count among unknown files would hide.
+func (s *Session) unreadable(rel string, err error) {
+	s.Unread = append(s.Unread, Unread{Path: rel, Files: 1, Err: err})
 }
 
 // agentSet gathers the agents of one directory, by ID.
