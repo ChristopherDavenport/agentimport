@@ -194,12 +194,49 @@ func TestConvertFixtures(t *testing.T) {
 		}
 	}
 	for _, s := range res.Skipped {
-		if !strings.Contains(s.Path, "golden") && !strings.Contains(s.Path, "/subagents/agent-") &&
+		if !strings.Contains(s.Path, "golden") && !strings.Contains(s.Path, "/subagents/") &&
 			s.Reason != "a Codex sub-agent's rollout, converted with its parent" &&
 			s.Reason != "an ATIF continuation or sub-agent file, converted with the document naming it" &&
 			s.Reason != "a Roo sub-task, converted with the task that delegated to it" &&
 			s.Reason != "an OpenHands sub-agent's conversation, converted with its parent" {
 			t.Errorf("skipped %s: %s", s.Path, s.Reason)
+		}
+	}
+}
+
+// TestWorkflowWalk: a directory walk takes a workflow's agents and
+// journal with their main session, and writes none as a session of its
+// own.
+func TestWorkflowWalk(t *testing.T) {
+	root := "../../claudecode/convert/testdata/workflow"
+	ins, skip, err := collect([]string{root}, "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ins) != 1 || filepath.Dir(ins[0].path) != filepath.Clean(root) {
+		t.Errorf("converted %v; want the main transcript alone", ins)
+	}
+	reasons := map[string]int{}
+	for _, s := range skip {
+		reasons[s.Reason]++
+	}
+	// The journal is skipped too, as no session of any source.
+	if reasons["a Claude Code sub-agent transcript, converted with its main session"] != 3 {
+		t.Errorf("skipped %v", reasons)
+	}
+	store := t.TempDir()
+	code, out, errOut := runCmd(t, "convert", "-o", store, "-report", "json", root)
+	var res convertResult
+	if err := json.Unmarshal([]byte(out), &res); code != 0 || err != nil {
+		t.Fatalf("exit %d: %v\n%s", code, err, errOut)
+	}
+	if len(res.Sessions) != 1 || len(res.Sessions[0].Written) != 4 {
+		t.Fatalf("wrote %+v; want the main session and three agents", res.Sessions)
+	}
+	for _, w := range res.Sessions[0].Written {
+		s := readSession(t, w.File)
+		if strings.HasPrefix(w.ID, "agent-") || w.ID != res.Sessions[0].Written[0].ID && s.Header().ParentSession == "" {
+			t.Errorf("session %s has no parent", w.ID)
 		}
 	}
 }

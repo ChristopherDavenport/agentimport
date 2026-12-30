@@ -60,6 +60,11 @@ func convertFixture(t *testing.T, path string, opts Options) (*claudecode.Sessio
 			want += a.Transcript.LineCount()
 		}
 	}
+	for _, w := range s.Workflows {
+		if w.Journal != nil {
+			want += w.Journal.LineCount()
+		}
+	}
 	if got := res.Report.Lines(); got != want {
 		t.Errorf("the report accounts for %d lines; the files hold %d", got, want)
 	}

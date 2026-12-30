@@ -34,6 +34,9 @@ type converter struct {
 	ends map[string]string
 	// agents maps a native tool_use ID to the agent the call spawned.
 	agents map[string]*claudecode.Agent
+	// launched maps a native tool_use ID to the workflow agents the call
+	// launched.
+	launched map[string][]*claudecode.Agent
 	// spawned lists the agents this transcript's calls linked, in the
 	// order the links were written.
 	spawned []spawn
@@ -66,14 +69,16 @@ type expected struct {
 	userType   string
 }
 
-// spawn is an agent a call of this transcript linked. A synchronous
+// spawn is an agent a call of this transcript linked. spawnedBy is set
+// for a subsession's header. A synchronous
 // one is converted when its link is written, so the call's output can
 // name its leaf; sessions holds what that made.
 type spawn struct {
-	agent    *claudecode.Agent
-	id       string
-	callID   string
-	sessions []*agentsession.Session
+	agent     *claudecode.Agent
+	id        string
+	callID    string
+	spawnedBy string
+	sessions  []*agentsession.Session
 }
 
 // pathState is what is in force at a point of the tree, along the path
@@ -127,6 +132,7 @@ func newConverter(cv *conversion, tr *claudecode.Transcript, file string, t targ
 		}
 	}
 	c.linkAgents()
+	c.linkWorkflows()
 	return c
 }
 
@@ -378,10 +384,20 @@ func (c *converter) env(l *claudecode.Line, tail string, st *pathState) (string,
 	return c.append(tail, e, nil)
 }
 
-// leaf names the entry the transcript was last at: where the
-// conversation was once the line the last last-prompt record names was
-// written, or the last tree line when that record names none it holds.
+// leaf names the entry the transcript was last at, after writing what a
+// workflow's journal says of this session.
 func (c *converter) leaf() error {
+	id, err := c.journal(c.lastAt())
+	if err != nil || id == "" {
+		return err
+	}
+	return c.b.Leaf(id)
+}
+
+// lastAt is where the conversation was once the line the last last-prompt
+// record names was written, or the last tree line when that record names
+// none it holds; empty when there is no such entry.
+func (c *converter) lastAt() string {
 	var target *claudecode.Line
 	for i := len(c.tr.Lines) - 1; i >= 0; i-- {
 		if l := c.tr.Lines[i]; l.Err == nil && l.Type == claudecode.TypeLastPrompt {
@@ -398,13 +414,9 @@ func (c *converter) leaf() error {
 		}
 	}
 	if target == nil {
-		return nil
+		return ""
 	}
-	id, ok := c.ends[target.UUID]
-	if !ok {
-		return nil
-	}
-	return c.b.Leaf(id)
+	return c.ends[target.UUID]
 }
 
 // tally accounts for every line of the transcript.
@@ -505,16 +517,25 @@ func has(v any, path []string) bool {
 // clean makes raw native JSON valid Unicode, as the session format
 // needs, and reports a change.
 func (c *converter) clean(raw json.RawMessage, l *claudecode.Line) json.RawMessage {
+	line := 0
+	if l != nil {
+		line = l.No
+	}
+	return c.cleanAt(raw, c.file, line)
+}
+
+// cleanAt is clean for a line of the file named.
+func (c *converter) cleanAt(raw json.RawMessage, file string, line int) json.RawMessage {
 	out, _, err := agentimport.CleanJSON(raw)
 	if err != nil {
 		// raw came from the reader, which only keeps JSON.
 		return raw
 	}
 	if agentimport.RepeatedMembers(raw) {
-		c.addf(agentimport.Repaired, "agentimport/repeated-member", l, "an object named a member twice, which I-JSON forbids; the last is kept, as JSON.parse keeps it")
+		c.report.Addf(agentimport.Repaired, "agentimport/repeated-member", file, line, "an object named a member twice, which I-JSON forbids; the last is kept, as JSON.parse keeps it")
 	}
 	if agentimport.InvalidText(raw) {
-		c.addf(agentimport.Repaired, "agentimport/invalid-text", l, "text that was not valid Unicode was replaced with U+FFFD")
+		c.report.Addf(agentimport.Repaired, "agentimport/invalid-text", file, line, "text that was not valid Unicode was replaced with U+FFFD")
 	}
 	return out
 }

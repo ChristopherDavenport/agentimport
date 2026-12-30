@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -27,7 +28,7 @@ func sameJSON(t *testing.T, a, b []byte) bool {
 // type is lost and nothing absent is invented.
 func TestRoundTrip(t *testing.T) {
 	var files []string
-	for _, pattern := range []string{"testdata/*.jsonl", "convert/testdata/*/*.jsonl", "convert/testdata/*/*/subagents/*.jsonl"} {
+	for _, pattern := range []string{"testdata/*.jsonl", "convert/testdata/*/*.jsonl", "convert/testdata/*/*/subagents/*.jsonl", "convert/testdata/*/*/subagents/workflows/*/agent-*.jsonl"} {
 		m, err := filepath.Glob(pattern)
 		if err != nil {
 			t.Fatal(err)
@@ -120,6 +121,109 @@ func TestOpenFindsAgents(t *testing.T) {
 	}
 	if _, err := os.Stat(paths[0]); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestOpenWorkflows reads a workflow run's agents and journal, whose
+// records round-trip, and lists what it does not understand, without
+// entering a symlinked directory.
+func TestOpenWorkflows(t *testing.T) {
+	paths, err := FindSessions(filepath.Join("convert", "testdata", "workflow"))
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("FindSessions = %v, %v", paths, err)
+	}
+	s, err := Open(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Workflows) != 1 || s.Workflows[0].Name != "wf_0a1b2c3d-001" {
+		t.Fatalf("workflows = %+v", s.Workflows)
+	}
+	for _, a := range s.Agents {
+		if a.Workflow != s.Workflows[0].Name || a.Meta.AgentType != "workflow-subagent" || a.Transcript == nil {
+			t.Errorf("agent = %+v", a)
+		}
+	}
+	j := s.Workflows[0].Journal
+	if len(j.Records) != 6 || len(j.Errors) != 1 || j.Errors[0].No != 4 || j.LineCount() != 7 {
+		t.Fatalf("journal: %d records, errors %v", len(j.Records), j.Errors)
+	}
+	for _, r := range j.Records {
+		got, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameJSON(t, r.Raw, got) {
+			t.Errorf("record %d does not round-trip\nread:  %s\nwrote: %s", r.No, r.Raw, got)
+		}
+	}
+	if len(s.Agents) != 3 || len(s.Unread) != 2 {
+		t.Errorf("%d agents, unread %+v", len(s.Agents), s.Unread)
+	}
+}
+
+func TestOpenUnread(t *testing.T) {
+	dir := t.TempDir()
+	const id = "44444444-4444-4444-8444-000000000001"
+	outside := t.TempDir()
+	write := func(p string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(dir, id+".jsonl"))
+	sub := filepath.Join(dir, id, "subagents")
+	write(filepath.Join(outside, "wf_x", "agent-a.jsonl"))
+	for i := range MaxUnread + 5 {
+		write(filepath.Join(sub, fmt.Sprintf("other-%03d", i)))
+	}
+	if err := os.Symlink(outside, filepath.Join(sub, "workflows")); err != nil {
+		t.Skip(err)
+	}
+	s, err := Open(filepath.Join(dir, id+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Agents) != 0 || len(s.Workflows) != 0 {
+		t.Errorf("read through a symlinked directory: %d agents", len(s.Agents))
+	}
+	// The hundred and five files and the link, the first hundred listed.
+	if len(s.Unread) != MaxUnread || s.MoreUnread != 6 {
+		t.Errorf("%d listed and %d more", len(s.Unread), s.MoreUnread)
+	}
+}
+
+// What could not be read is listed however many unknown files there are, so
+// that an agent lost is never a number among them.
+func TestOpenListsEachUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	const id = "44444444-4444-4444-8444-000000000002"
+	run := filepath.Join(dir, id, "subagents", "workflows", "wf_x")
+	if err := os.MkdirAll(run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{filepath.Join(dir, id+".jsonl")}
+	for i := range MaxUnread + 5 {
+		files = append(files, filepath.Join(run, fmt.Sprintf("a-other-%03d", i)))
+	}
+	for _, p := range files {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "none"), filepath.Join(run, "agent-z.jsonl")); err != nil {
+		t.Skip(err)
+	}
+	s, err := Open(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Unread) != MaxUnread+1 || s.MoreUnread != 5 || s.Unread[MaxUnread].Err == nil {
+		t.Errorf("%d listed and %d more, the last %+v", len(s.Unread), s.MoreUnread, s.Unread[len(s.Unread)-1])
 	}
 }
 

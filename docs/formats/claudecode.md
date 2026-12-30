@@ -32,6 +32,10 @@ another release is carried rather than lost.
   <session-id>/subagents/
     agent-<agent-id>.jsonl                a sub-agent's transcript
     agent-<agent-id>.meta.json            its type, description, spawning call
+    workflows/wf_<id>/                    one run of the Workflow tool
+      agent-<agent-id>.jsonl              one of its agents' transcripts
+      agent-<agent-id>.meta.json          its type and spawn depth
+      journal.jsonl                       which agents started, what each returned
   <session-id>/tool-results/<id>.txt      tool output too large to inline
 ```
 
@@ -99,6 +103,79 @@ starts with a `fork-context-ref` record: its context is the parent's
 path up to `parentLastUuid`, by reference, and it opens with a copy of
 the parent's response that spawned it.
 
+### Workflow agents
+
+The `Workflow` tool's agents have their transcripts a level deeper,
+under `subagents/workflows/wf_<id>/`, with `agentType`
+`workflow-subagent`. The run's `journal.jsonl` holds `started` and
+`result` records, each with `agentId`, a `key` and, for a result, the
+agent's structured `result`. The call's input is `{description,
+script}`, `{args, scriptPath}` or `{args, name}`, and one run can start
+dozens of agents.
+
+This shape is as
+[issue #54](https://github.com/ChristopherDavenport/agentimport/issues/54)
+describes it; this package was not written from such a transcript. In
+particular, **that the call's result names the run's directory has not
+been seen on a real transcript**, so the first rule below may never
+apply.
+
+Each agent is a session of its own, with `parent_session` and the run's
+name in the header member `claudecode:workflow`, which `-slim` keeps.
+The call that launched it is found by, in this order:
+
+1. The agent's meta file's `toolUseId`, when a transcript holds that
+   call. When none does, rule 3 below does not apply.
+2. The one `Workflow` call whose `tool_result`, or whose line's
+   `toolUseResult`, holds the run's directory name whole, in any string.
+   When several do, the first, if each later one names the run in its
+   input, as a resume does, and the first does not.
+3. When no result names the run, the session has one `Workflow` call and
+   one run directory: that pair (`claudecode/workflow-inferred`).
+
+Otherwise the agent has `parent_session` alone
+(`claudecode/workflow-unmatched`): a `peer` link needs the `call_id` of
+a call (RFC 0001, link), so there is none to write.
+
+Calls are looked for in the main transcript and in the sub-agents
+directly under `subagents/`. A `Workflow` call made by a workflow agent
+is not matched, so its run's agents are `claudecode/workflow-unmatched`.
+An agent's file named on the command line by itself, without its main
+transcript, still converts as a session of its own with no parent; only
+a directory walk skips it.
+
+A matched agent has `spawned_by` and a `subsession` link carrying the
+call's `call_id`, one link an agent, so that a reader of the parent's
+cost counts the run's. The links follow the call's output and the output
+names no leaf of theirs: it says the run was launched, and is no agent's
+answer. An agent's session ID is `SubsessionID(parent,
+"workflows/<run>/agent-<agent-id>")`, the same however its call was, or
+was not, found.
+
+A journal record is a `custom` entry, `ns` `claudecode:journal`, `data`
+the record, at the end of its agent's session. One whose agent has no
+transcript in the run is on the session of the call that launched the
+run, or the main one (`claudecode/journal-unplaced`).
+
+Anything else under `subagents/` is not read, and each such path is a
+`claudecode/subagents-unread` finding with the number of files.
+Symlinked directories are not entered. A directory or file under
+`workflows/` that cannot be read (no permission, gone, a link to
+nothing) is a `claudecode/subagents-unreadable` finding, and the rest of
+the session is converted; a sub-agent's file directly under `subagents/`
+that cannot be read fails the session. Past 100 paths, those that are
+not understood are counted together; one that cannot be read always has a
+finding of its own.
+
+### What a parent's totals leave out
+
+A reader that adds up delegated work follows `subsession` links, as
+`agenteval report` does. An agent the call only started (a background
+`Agent` call) or a team member is linked as a `peer`, and one no call is
+known to have spawned is not linked at all, so **the parent's sub-agent
+totals leave all of these out**. Their usage is in their own sessions,
+which name the parent in `parent_session`.
+
 ## Mapping
 
 | Native | Session | Notes |
@@ -107,6 +184,8 @@ the parent's response that spawned it.
 | sub-agent the call waited for | session, `id` `SubsessionID(parent, call_id)`, `parent_session`, `spawned_by`; a `subsession` link before the call's output, which names the child's leaf in `parents` | meta file in header member `claudecode:agent_meta` |
 | sub-agent the call only started, team member | session, same `id`, `parent_session` as provenance and no `spawned_by`; a `peer` link with `call_id` and `session` after the call's output | its work outlives the call, which is the RFC's test for a peer; the output is the CLI's acknowledgement that the agent started, and RFC 0001 reads an output that follows a link as the callee's answer, so the link comes after it and a reader concludes nothing of it |
 | sub-agent no call spawned | session, `parent_session` alone, no link | |
+| workflow agent | session, `parent_session`, `spawned_by`, header member `claudecode:workflow`; a `subsession` link with `call_id` after the call's output, which names no leaf | see *Workflow agents*; with no call found, `parent_session` alone |
+| `journal.jsonl` record | `custom`, `ns` `claudecode:journal`, `data` the record, at the end of its agent's session | left out under Slim |
 | first model below a root | `config` with `model`, first entry of the root | `requestedModel` when the line has it |
 | model change between responses | `config` delta with `model` | |
 | `cwd`, `gitBranch`, `version` | `env` with `cwd`; the branch on the checkout at `.` (`checkouts`, with a `vcs` of system git and no revision, which the entry's `vcs` repeats; git's `HEAD` for a detached HEAD is no branch), version in `claudecode:version` | written at a root and where any changes |
@@ -186,7 +265,7 @@ harvest the values from the original and check its output for them
 | Member | Lands in | Names |
 | --- | --- | --- |
 | `sessionId` | the header's `id`; every custom entry's `data`, which holds the line | the native session |
-| `agentId` | a sub-agent session's header, `agentimport:source`'s `native_id` | the native sub-agent |
+| `agentId` | a sub-agent session's header, `agentimport:source`'s `native_id`; a workflow journal record's custom entry | the native sub-agent |
 | `cwd` | the header's `cwd`; every custom entry's `data` | the user's home directory, through the project path |
 | `attachment.organizationUuid` | a `credential_org` attachment's custom entry (`claudecode/attachment-unrendered`); left out under Slim | the account's organization |
 | `attachment.context.userEmail` | a `session_context` attachment's `claudecode:attachment`, and the text of the message it rendered, under Slim too | the account's email |
@@ -197,7 +276,8 @@ harvest the values from the original and check its output for them
 | `message.content (skill base directory)` | an `agentskill:read` record's `location` | the home directory, through the skill's path |
 
 A sub-agent is named in the report by its place among the session's
-(`subagents/agent-#<n>`), never by its ID. The command's own listing of
+(`subagents/agent-#<n>`), and a workflow run by its place among the runs
+(`subagents/workflows/#<n>`), never by its ID. The command's own listing of
 what it read and wrote (`-report json`'s `path`, and `written`'s `id`
 and `file`) names input files and sessions, which carry the native
 session ID and the dash-encoded home directory: it is the command's
@@ -260,6 +340,13 @@ the codes marked "kept, or dropped" are dropped instead.
 | `claudecode/empty-line` | dropped | An assistant line with no content block. |
 | `claudecode/file-history` | kept, or dropped | A `file-history-snapshot` or `file-history-delta` record (rewind checkpoints) is a custom entry. |
 | `claudecode/fork-copied-response` | lossy | A fork's copy of the parent's response has no usage on its response entry, so the call counts once; the usage is in `claudecode:usage` and `claudecode:copied` marks it. |
+| `claudecode/journal-unplaced` | lossy | A workflow journal record's agent has no transcript in the run; the record is on the parent's session. |
+| `claudecode/subagents-unread` | dropped | A file or directory under `subagents/` the reader does not understand is not read; the finding names it and counts its files. |
+| `claudecode/subagents-unreadable` | dropped | A file or directory under `subagents/workflows/` could not be read and is not converted; the finding names it and says why. Its lines are not in the tally, which counts lines read. |
+| `claudecode/workflow` | kept | A workflow agent's run is the header member `claudecode:workflow`. |
+| `claudecode/workflow-inferred` | lossy | No result names a workflow run; it is linked to the session's one `Workflow` call because there is no other call and no other run. |
+| `claudecode/workflow-journal` | kept, or dropped | A record of a workflow's `journal.jsonl` is a `claudecode:journal` custom entry. |
+| `claudecode/workflow-unmatched` | lossy | No `Workflow` call is known to have launched a workflow agent's run; its session names the parent in `parent_session` alone, with no link. |
 | `claudecode/fork-context` | lossy | A fork's `fork-context-ref` is a custom entry; the context the fork inherited, the parent's path, is not in its session. |
 | `claudecode/invalid-input` | lossy | A tool_use input that is not JSON is recorded as `{}`. |
 | `claudecode/last-prompt` | dropped | A `last-prompt` record repeats a user message; the last one's leaf decides the session's leaf. |

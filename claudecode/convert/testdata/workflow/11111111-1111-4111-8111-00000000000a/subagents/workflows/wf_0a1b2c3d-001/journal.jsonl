@@ -1,0 +1,7 @@
+{"type":"started","key":"v2:aa","agentId":"b0001"}
+{"type":"started","key":"v2:bb","agentId":"b0002"}
+{"type":"result","key":"v2:aa","agentId":"b0001","result":{"ok":true,"notes":[]}}
+{"type":"result","key":"v2:bb",
+{"type":"result","key":"v2:bb","agentId":"b0002","result":{"ok":false}}
+{"type":"started","key":"v2:cc","agentId":"b0003"}
+{"type":"result","key":"v2:dd","agentId":"b0009","result":"left no transcript"}

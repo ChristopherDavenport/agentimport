@@ -31,9 +31,13 @@ holding it;
 `-from claudecode|pi|codex|atif|cline|clinesdk|openhands|opencode|hermes`
 names it instead. A Claude Code session, and a
 Codex rollout, is converted with its sub-agents, each a session of its
-own linked to its parent; a Codex sub-agent's rollout given beside an
+own linked to its parent, a Claude Code `Workflow` run's agents among
+them; a Codex sub-agent's rollout given beside an
 ancestor's is converted with it, not again on its own, and on its own
-when the ancestor's conversion did not produce it. An ATIF document is
+when the ancestor's conversion did not produce it. A parent's sub-agent
+totals, as `agenteval report` counts them, take in what its `subsession`
+links name, so for Claude Code they [leave out background and team
+agents](docs/formats/claudecode.md#what-a-parents-totals-leave-out). An ATIF document is
 converted with the continuations and sub-agent files it names, which
 are skipped as inputs when its conversion holds them. A Roo task is
 converted with the sub-tasks it waited for, and an OpenHands

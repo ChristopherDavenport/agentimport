@@ -242,10 +242,15 @@ func collect(args []string, from string) ([]input, []skipped, error) {
 }
 
 // isSubagent reports whether a path is a Claude Code sub-agent's
-// transcript, <session>/subagents/agent-<id>.jsonl, which is converted
-// with its main session.
+// transcript, <session>/subagents/agent-<id>.jsonl or, for a workflow's,
+// <session>/subagents/workflows/<run>/agent-<id>.jsonl, which is
+// converted with its main session.
 func isSubagent(p string) bool {
-	return filepath.Base(filepath.Dir(p)) == "subagents" && strings.HasPrefix(filepath.Base(p), "agent-")
+	dir := filepath.Dir(p)
+	if up := filepath.Dir(dir); filepath.Base(up) == "workflows" {
+		dir = filepath.Dir(up)
+	}
+	return filepath.Base(dir) == "subagents" && strings.HasPrefix(filepath.Base(p), "agent-")
 }
 
 // probeLines is how many lines detection reads; probeLineSize the

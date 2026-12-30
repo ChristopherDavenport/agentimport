@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -48,21 +47,41 @@ func (e LineError) Error() string { return fmt.Sprintf("line %d: %v", e.No, e.Er
 // only when r does.
 func Read(r io.Reader) (*Transcript, error) {
 	t := &Transcript{}
+	return t, eachLine(r, t.add)
+}
+
+// eachLine calls fn with each line of r, without its newline.
+func eachLine(r io.Reader, fn func(no int, raw []byte, tooLong bool)) error {
 	br := bufio.NewReaderSize(r, 1<<20)
 	for no := 1; ; no++ {
 		raw, tooLong, err := readLine(br)
 		// A line ends at a newline; the bytes after the last one are a
 		// line only when there are any.
 		if len(raw) > 0 || tooLong || err == nil {
-			t.add(no, raw, tooLong)
+			fn(no, raw, tooLong)
 		}
 		if err == io.EOF {
-			return t, nil
+			return nil
 		}
 		if err != nil {
-			return t, err
+			return err
 		}
 	}
+}
+
+var (
+	errTooLong   = fmt.Errorf("longer than %d bytes", MaxLineSize)
+	errEmptyLine = errors.New("empty line")
+)
+
+// trimLine removes the NUL bytes Claude Code's torn writes leave, and
+// the space around a line, and says whether there were NULs.
+func trimLine(raw []byte) ([]byte, bool) {
+	nul := bytes.IndexByte(raw, 0) >= 0
+	if nul {
+		raw = bytes.ReplaceAll(raw, []byte{0}, nil)
+	}
+	return bytes.TrimSpace(raw), nul
 }
 
 // readLine reads one line without its newline. A line over MaxLineSize
@@ -88,18 +107,17 @@ func readLine(br *bufio.Reader) ([]byte, bool, error) {
 
 func (t *Transcript) add(no int, raw []byte, tooLong bool) {
 	if tooLong {
-		t.Errors = append(t.Errors, LineError{No: no, Err: fmt.Errorf("longer than %d bytes", MaxLineSize)})
+		t.Errors = append(t.Errors, LineError{No: no, Err: errTooLong})
 		return
 	}
-	if bytes.IndexByte(raw, 0) >= 0 {
-		raw = bytes.ReplaceAll(raw, []byte{0}, nil)
+	raw, nul := trimLine(raw)
+	if nul {
 		t.NULLines = append(t.NULLines, no)
 	}
-	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
 		// A line of NULs alone, or blank: nothing to read. It is still
 		// a line of the file, and the caller accounts for it.
-		t.Errors = append(t.Errors, LineError{No: no, Err: errors.New("empty line")})
+		t.Errors = append(t.Errors, LineError{No: no, Err: errEmptyLine})
 		return
 	}
 	var head struct {
@@ -158,9 +176,19 @@ func ReadFile(path string) (*Transcript, error) {
 // Session is a main transcript and the sub-agent transcripts beside it.
 type Session struct {
 	// ID is the session's ID: the main transcript's file name.
-	ID     string
-	Main   *Transcript
+	ID   string
+	Main *Transcript
+	// Agents holds the agents directly under subagents/, ordered by ID,
+	// then those of each workflow run.
 	Agents []*Agent
+	// Workflows lists the runs under subagents/workflows, by name, those
+	// that could not be read among them.
+	Workflows []*Workflow
+	// Unread lists what under subagents/ was not read: each thing that
+	// could not be, and what is not understood until it holds MaxUnread;
+	// MoreUnread counts the rest.
+	Unread     []Unread
+	MoreUnread int
 }
 
 // Agent is one sub-agent: its transcript and the meta file beside it.
@@ -168,7 +196,10 @@ type Session struct {
 // file alone.
 type Agent struct {
 	// ID is the agentId, from the file name agent-<agentId>.jsonl.
-	ID         string
+	ID string
+	// Workflow names the run the agent belongs to, its directory under
+	// subagents/workflows; empty for an agent directly under subagents/.
+	Workflow   string
 	Meta       *AgentMeta
 	Transcript *Transcript
 	// MetaRaw and MetaErr hold a meta file that did not decode; Meta is
@@ -212,7 +243,7 @@ func (m AgentMeta) MarshalJSON() ([]byte, error) {
 
 // Open reads the session whose main transcript is path,
 // <project>/<session-id>.jsonl, and every sub-agent under
-// <project>/<session-id>/subagents. Agents are ordered by ID.
+// <project>/<session-id>/subagents, those of workflow runs included.
 func Open(path string) (*Session, error) {
 	main, err := ReadFile(path)
 	if err != nil {
@@ -220,57 +251,9 @@ func Open(path string) (*Session, error) {
 	}
 	id := strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	s := &Session{ID: id, Main: main}
-	dir := filepath.Join(filepath.Dir(path), id, "subagents")
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	}
-	if err != nil {
+	if err := s.subagents(filepath.Join(filepath.Dir(path), id, "subagents")); err != nil {
 		return nil, err
 	}
-	agents := map[string]*Agent{}
-	agent := func(id string) *Agent {
-		a := agents[id]
-		if a == nil {
-			a = &Agent{ID: id}
-			agents[id] = a
-		}
-		return a
-	}
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasPrefix(name, "agent-") {
-			continue
-		}
-		p := filepath.Join(dir, name)
-		switch {
-		case strings.HasSuffix(name, ".meta.json"):
-			data, err := os.ReadFile(p)
-			if err != nil {
-				return nil, err
-			}
-			a := agent(strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".meta.json"))
-			m := &AgentMeta{}
-			if err := json.Unmarshal(data, m); err != nil {
-				// A meta file that does not decode is not fatal: the
-				// agent is read without it, and the caller told.
-				a.MetaRaw, a.MetaErr = data, err
-				continue
-			}
-			m.Raw = data
-			a.Meta = m
-		case strings.HasSuffix(name, ".jsonl"):
-			t, err := ReadFile(p)
-			if err != nil {
-				return nil, err
-			}
-			agent(strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl")).Transcript = t
-		}
-	}
-	for _, a := range agents {
-		s.Agents = append(s.Agents, a)
-	}
-	sort.Slice(s.Agents, func(i, j int) bool { return s.Agents[i].ID < s.Agents[j].ID })
 	return s, nil
 }
 

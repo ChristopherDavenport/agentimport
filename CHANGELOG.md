@@ -5,6 +5,21 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- **Claude Code: the agents of a `Workflow` run are converted**
+  (`subagents/workflows/wf_*/`), where they were skipped without a word
+  and a session's usage came out short. Each is a session linked to its
+  call by a `subsession` link, its journal records kept in it; a
+  directory walk no longer writes one as a session of its own, and
+  anything else under `subagents/` that is not read is now a finding
+  (`claudecode/subagents-unread`), which `-strict` fails on. A file of a
+  run that cannot be read is a finding too
+  (`claudecode/subagents-unreadable`), not a failed session.
+  A main session already in a store has no links to them: convert it
+  again with `-force`. `claudecode.Session` gains `Workflows`, `Unread`
+  and `MoreUnread`, and `claudecode.Agent` `Workflow`. (#54)
+
 ## v0.0.8 - 2026-12-28
 
 - Dependencies: agentsession v0.0.50, up from v0.0.49; openresponses
